@@ -1,6 +1,5 @@
 """Exercise redirects using the actual output filesystem."""
 
-import os
 import importlib.util
 import json
 import subprocess
@@ -9,33 +8,30 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from tools import docs_redirects
 
 
 class RedirectCollisionTests(unittest.TestCase):
-    def test_real_filesystem_and_case_rules_independent_of_platform(self):
+    def test_filter_uses_the_output_filesystem_and_preserves_config(self):
         with tempfile.TemporaryDirectory() as directory:
             site = Path(directory) / "site"
             site.mkdir()
-            probe = site / "caseprobe"
-            probe.touch()
-            case_insensitive = (site / "CASEPROBE").exists()
-            probe.unlink()
+            (site / "usage").mkdir()
+            case_insensitive = (site / "USAGE").is_dir()
             redirects = {"USAGE.md": "usage.md", "OTHER.md": "other-page.md"}
-            config = SimpleNamespace(
-                site_dir=str(site), plugins={"redirects": SimpleNamespace(redirects=redirects)}
-            )
-            # Simulate the POSIX path normalization used on macOS; this must
-            # not change what the actual output filesystem tells the hook.
-            with patch.object(os.path, "normcase", side_effect=lambda p: p):
-                docs_redirects.on_files([], config)
-            self.assertEqual("USAGE.md" in redirects, not case_insensitive)
-            self.assertIn("OTHER.md", redirects)
-            self.assertEqual(list(site.iterdir()), [])
+            plugin = SimpleNamespace(redirects=redirects)
+            config = SimpleNamespace(site_dir=str(site), plugins={"redirects": plugin})
+            docs_redirects.on_files([], config)
+            self.assertEqual("USAGE.md" in plugin.redirects, not case_insensitive)
+            self.assertIn("OTHER.md", plugin.redirects)
+            self.assertIn("USAGE.md", redirects)
+            self.assertEqual(list(site.iterdir()), [site / "usage"])
 
-    @unittest.skipUnless(importlib.util.find_spec("mkdocs"), "MkDocs not installed")
+    @unittest.skipUnless(
+        importlib.util.find_spec("mkdocs") and importlib.util.find_spec("mkdocs_redirects"),
+        "requires MkDocs and mkdocs-redirects",
+    )
     def test_mkdocs_build_preserves_usage_page(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -49,7 +45,7 @@ class RedirectCollisionTests(unittest.TestCase):
                 "site_name: Test\n"
                 f"hooks:\n  - {json.dumps(str(hook))}\n"
                 "plugins:\n  - redirects:\n"
-                "      redirect_maps:\n        USAGE.md: usage.md\n",
+                "      redirect_maps:\n        USAGE.md: usage.md\n        old.md: usage.md\n",
                 encoding="utf-8",
             )
             result = subprocess.run(
@@ -59,12 +55,12 @@ class RedirectCollisionTests(unittest.TestCase):
                 encoding="utf-8",
                 check=True,
             )
-            content = (root / "site" / "usage" / "index.html").read_text(encoding="utf-8")
-            self.assertIn("Actual Usage Content", content)
-            probe = root / "site" / "caseprobe"
-            probe.touch()
-            case_insensitive = (root / "site" / "CASEPROBE").exists()
-            self.assertEqual("Skipping case-colliding redirect" in result.stderr, case_insensitive)
-            if not case_insensitive:
-                self.assertIn("Redirecting", (root / "site" / "USAGE" / "index.html").read_text(encoding="utf-8"))
-
+            site = root / "site"
+            usage = site / "usage" / "index.html"
+            legacy = site / "USAGE" / "index.html"
+            self.assertIn("Actual Usage Content", usage.read_text(encoding="utf-8"))
+            self.assertIn("Redirecting", (site / "old" / "index.html").read_text(encoding="utf-8"))
+            if usage.samefile(legacy):
+                self.assertIn("Skipping case-colliding redirect USAGE.md", result.stderr)
+            else:
+                self.assertIn("Redirecting", legacy.read_text(encoding="utf-8"))
