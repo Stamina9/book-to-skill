@@ -1,4 +1,4 @@
-name: PR 403 filesystem verification
+name: PR 403 macOS volume check
 on:
   push:
     branches: [codex/pr403-filesystem-validation]
@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -17,4 +17,16 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install pytest mkdocs mkdocs-redirects
-      - run: python -m pytest -q tests/test_docs_redirect_collisions.py
+      - name: Check actual volume and run both tests
+        run: |
+          sw_vers
+          python - <<'PY'
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          with TemporaryDirectory() as temp:
+              site = Path(temp)
+              (site / 'usage').mkdir()
+              print('Temporary directory aliases USAGE and usage:', (site / 'USAGE').is_dir())
+              assert (site / 'USAGE').samefile(site / 'usage')
+          PY
+          python -m pytest -v tests/test_docs_redirect_collisions.py
